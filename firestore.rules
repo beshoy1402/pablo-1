@@ -1,0 +1,133 @@
+rules_version = '2';
+
+// =========================================================
+// Pablo Cafe & Restaurant — Firestore Security Rules
+// Project: pablo-eab47
+//
+// Deploy with: firebase deploy --only firestore:rules
+// (requires the Firebase CLI + `firebase use pablo-eab47`)
+//
+// Model:
+//  - Public visitors may READ menu/marketing content and CREATE
+//    orders & reservations (that's the whole point of the site).
+//  - Only signed-in staff with a matching admin_users/{uid} role
+//    document may write menu/marketing content or manage orders,
+//    reservations, tables, etc.
+//  - Customers never get their own Firebase Auth account in this
+//    build, so `customers` / `loyalty` writes are intentionally
+//    open (trust-based) — see README "Known limitations".
+// =========================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() { return request.auth != null; }
+    function staffDoc() { return get(/databases/$(database)/documents/admin_users/$(request.auth.uid)); }
+    function isStaff() { return isSignedIn() && exists(/databases/$(database)/documents/admin_users/$(request.auth.uid)); }
+    function role() { return staffDoc().data.role; }
+    function isAdmin() { return isStaff() && role() == 'admin'; }
+    function isKitchen() { return isStaff() && (role() == 'kitchen' || role() == 'admin'); }
+    function isWaiter() { return isStaff() && (role() == 'waiter' || role() == 'admin'); }
+
+    // ---------- Public, read-mostly content ----------
+    match /restaurant_settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /categories/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /menu_items/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /modifiers/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /offers/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /occasions/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /loyalty_rewards/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /reviews/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /tables/{docId} {
+      allow read: if true;
+      allow write: if isAdmin() || isWaiter();
+    }
+    match /landing_page/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /tutorial_videos/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /receipt_settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------- Orders ----------
+    // Public can create an order and read a single order by ID (the
+    // confirmation screen listens to its own order) but cannot list
+    // every order in the collection — only staff can do that.
+    match /orders/{docId} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create: if request.resource.data.status == 'new';
+      allow update: if isKitchen() || isWaiter();
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Reservations ----------
+    // Public can create a reservation and read it back by ID. A
+    // customer may cancel their own pending reservation (status ->
+    // cancelled, nothing else changed); every other transition
+    // requires staff.
+    match /reservations/{docId} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create: if request.resource.data.status == 'pending';
+      allow update: if isStaff() ||
+        (resource.data.status == 'pending' &&
+         request.resource.data.status == 'cancelled' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']));
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Customers & loyalty ledger ----------
+    // No customer auth in this build, so these are trust-based:
+    // open create/update, staff-only read. See README limitations.
+    match /customers/{phone} {
+      allow read: if isStaff();
+      allow write: if true;
+    }
+    match /loyalty/{phone} {
+      allow read: if isStaff();
+      allow write: if true;
+    }
+
+    // ---------- Staff & roles ----------
+    // Anyone signed in can read their OWN staff profile (needed to
+    // check their role after login). Only an admin can list/manage
+    // all staff. The very first admin document must be created by
+    // hand in the Firebase Console (see README bootstrap step) —
+    // after that, admins can manage the rest from the dashboard.
+    match /admin_users/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+  }
+}
